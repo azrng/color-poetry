@@ -1,7 +1,7 @@
 ---
 doc_type: reference
 module: contents
-last_updated: 2026-11-28
+last_updated: 2026-12-07
 ---
 
 # 引用资料：颜色色值数据源
@@ -43,3 +43,4 @@ last_updated: 2026-11-28
 | 茉莉黄 | molihuang | #F8DF72 | 已核对：2026-11-13，zhongguose colors.json 返回 hex `#f8df72`、RGB 248,223,114、CMYK 4,13,67,0，一致 |
 | 松霜绿 | songshuanglv | #83A78D | 已核对：2026-11-22，zhongguose colors.json 返回 hex `#83a78d`、RGB 131,167,141、CMYK 61,19,52,3，一致 |
 | 景泰蓝 | jingtailan | #2775B6 | 已核对：2026-11-28，zhongguose colors.json 返回 hex `#2775b6`、RGB 39,117,182、CMYK 95,46,10,1，一致（https://zhongguose.com/colors.json） |
+| 丁香淡紫 | dingxiangdanzi | #E9D7DF | 已核对：2026-12-07，zhongguose colors.json 返回名称「丁香淡紫」hex `#e9d7df`、RGB 233,215,223、CMYK 7,20,8,0，一致（https://zhongguose.com/colors.json） |
