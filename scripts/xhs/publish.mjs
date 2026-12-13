@@ -453,26 +453,55 @@ try {
     });
     await sleep(600);
     // 主按钮可能非 <button> 标签：按文本叶子定位，真实鼠标点击
-    // 页面有两个「定时发布」叶子：设置区行标签与底部按钮——取 y 最大（最靠底部）的按钮
-    const handle = await page.waitForFunction(() => {
-      const leaves = [...document.querySelectorAll('*')]
-        .filter((x) => x.children.length === 0 && x.textContent.trim() === '定时发布')
-        .filter((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-      return leaves.length >= 1;
-    }, { timeout: 15000 });
-    if (!handle) throw new Error('未找到「定时发布」按钮');
+    // 底部按钮文本可能含 &nbsp; 不可见字符，精确匹配全部落空（只剩设置区行标签被误选）
+    // → 借同一底栏且可精确匹配的「暂存离开」按钮为锚点，从底栏内以 nbsp 归一化匹配找按钮
+    await page.waitForFunction(() => [...document.querySelectorAll('button')]
+      .some((b) => b.textContent.trim() === '暂存离开'), { timeout: 15000 }).catch(() => {});
     const pos = await page.evaluate(() => {
-      const leaves = [...document.querySelectorAll('*')]
-        .filter((x) => x.children.length === 0 && x.textContent.trim() === '定时发布')
-        .filter((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
-      const btn = leaves.reduce((a, b) => (b.getBoundingClientRect().y > a.getBoundingClientRect().y ? b : a));
-      const r = btn.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), y: Math.round(r.y) };
+      const save = [...document.querySelectorAll('button')].find((b) => b.textContent.trim() === '暂存离开');
+      if (!save) return null;
+      let bar = save.parentElement;
+      for (let i = 0; i < 5 && bar; i++) {
+        const cands = [...bar.querySelectorAll('*')]
+          .filter((e) => e.textContent.replace(/\u00A0/g, ' ').trim() === '定时发布')
+          .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+        if (cands.length) {
+          const el = cands[cands.length - 1];
+          const r = el.getBoundingClientRect();
+          return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+        }
+        bar = bar.parentElement;
+      }
+      return null;
     });
+    if (!pos) throw new Error('未找到「定时发布」按钮（底栏锚点定位失败）');
     const vpH = await page.evaluate(() => window.innerHeight);
     if (pos.y > vpH - 10 || pos.y < 100) throw new Error(`「定时发布」按钮不在视口内（y=${pos.y}，视口高 ${vpH}）`);
+    // 命中检测：坐标处实际接收点击的元素若非按钮本体，说明有遮罩/浮层拦截
+    const hitTest = await page.evaluate(({ x, y }) => {
+      const el = document.elementFromPoint(x, y);
+      if (!el) return null;
+      let n = el, chain = [];
+      for (let i = 0; i < 4 && n; i++) { chain.push(`${n.tagName}.${(n.className?.toString?.() || '').slice(0, 30)}`); n = n.parentElement; }
+      return { hit: `${el.tagName}.${(el.className?.toString?.() || '').slice(0, 40)}`, text: el.textContent.trim().slice(0, 16), chain };
+    }, pos);
+    console.log('[hit-test]', JSON.stringify(hitTest));
+    if (hitTest && !hitTest.text.includes('定时发布')) {
+      throw new Error(`点击被拦截：坐标处元素为 ${hitTest.hit}（text=${hitTest.text}），链路 ${JSON.stringify(hitTest.chain)}`);
+    }
     await page.mouse.click(pos.x, pos.y);
-    await sleep(3000);
+    // 等待平台真实反馈：URL 离开发布页=成功；留在原地需检查 toast/弹窗
+    await sleep(6000);
+    const after = await page.evaluate(() => ({
+      url: location.href,
+      toast: (document.body.innerText.match(/发布成功|提交成功|定时发布成功|发布失败|失败|错误|异常|频繁|超限|达到上限|请先[^。]{0,20}/g) || []).slice(0, 6),
+      hasDialog: !!document.querySelector('[class*="modal"], [class*="dialog"], [class*="confirm"]'),
+    }));
+    await page.screenshot({ path: join(ART, `after-publish-${Date.now()}.png`) });
+    console.log('[after-click]', JSON.stringify(after));
+    if (after.url.includes('publish/publish')) {
+      throw new Error(`提交未生效（仍在发布页）：toast=${JSON.stringify(after.toast)} dialog=${after.hasDialog}，截图见 artifacts/xhs/`);
+    }
     console.log('✅ 已提交定时发布');
   } else {
     console.log('[draft] 暂存离开');
@@ -492,5 +521,7 @@ try {
   console.error(`  已截图: artifacts/xhs/（见最新 error-*.png）`);
   process.exitCode = 1;
 } finally {
-  await browser.close();
+  // --headed 时断开连接但保留浏览器窗口（供人工接管核对）
+  if (HEADED) { await browser.disconnect(); console.log('[headed] 浏览器窗口已保留，可直接人工操作'); }
+  else await browser.close();
 }
