@@ -129,16 +129,35 @@ try {
         .filter((e) => e.children.length === 0 && /草稿箱/.test(e.textContent) && e.textContent.length < 10).pop();
       t?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
     });
-    await sleep(900);
+    // 草稿箱列表异步加载：确保在图文笔记 tab，并轮询等待卡片出现
+    for (let i = 0; i < 8; i++) {
+      await sleep(800);
+      const found = await page.evaluate((kw) => [...document.querySelectorAll('*')]
+        .some((e) => e.textContent.includes(kw) && e.textContent.trim().length < 60), resumeTitle);
+      if (found) break;
+      // 尝试点「图文笔记」tab（面板默认可能停在视频 tab）
+      await page.evaluate(() => {
+        const tab = [...document.querySelectorAll('*')]
+          .find((e) => e.children.length === 0 && /图文笔记\(\d+\)/.test(e.textContent.trim()));
+        tab?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      });
+    }
     const editPos = await page.evaluate((kw) => {
+      // 标题节点可能是嵌套 span 非叶子：取含关键词的最短文本元素，向上找卡片行内的「编辑」
       const item = [...document.querySelectorAll('*')]
-        .find((e) => e.children.length === 0 && e.textContent.trim().includes(kw) && e.textContent.trim().length < 40);
+        .filter((e) => e.textContent.includes(kw) && e.textContent.trim().length < 60)
+        .sort((a, b) => a.textContent.length - b.textContent.length)[0];
       if (!item) return null;
-      const card = item.closest('[class*="draft"], [class*="item"], li') || item.parentElement.parentElement;
-      const edit = [...card.querySelectorAll('*')].find((e) => e.textContent.trim() === '编辑');
-      if (!edit) return null;
-      const r = edit.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      let card = item;
+      for (let i = 0; i < 6 && card; i++) {
+        const edit = [...card.querySelectorAll('*')].find((e) => e.textContent.trim() === '编辑');
+        if (edit) {
+          const r = edit.getBoundingClientRect();
+          if (r.width > 0) return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+        }
+        card = card.parentElement;
+      }
+      return null;
     }, resumeTitle);
     if (!editPos) throw new Error(`草稿箱未找到标题含「${resumeTitle}」的草稿`);
     await page.mouse.click(editPos.x, editPos.y);
@@ -156,6 +175,16 @@ try {
 
   // ---------- 上传图片 / 填写（resume 模式跳过） ----------
   if (!isResume) {
+  // 发布页默认停在「上传视频」tab：必须先切到「上传图文」，否则图片会传进视频通道
+  const switched = await page.evaluate(() => {
+    const tab = [...document.querySelectorAll('*')]
+      .find((e) => e.children.length === 0 && e.textContent.trim() === '上传图文');
+    if (!tab) return false;
+    tab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    return true;
+  });
+  if (!switched) throw new Error('未找到「上传图文」tab');
+  await sleep(1000);
   console.log(`[upload] 上传 ${cfg.images.length} 张图片`);
   await page.evaluate(() => { const i = document.querySelector('input[type=file]'); if (i) i.multiple = true; });
   const fileInput = await page.$('input[type=file]');
@@ -183,29 +212,37 @@ try {
   await page.keyboard.type(cfg.body, { delay: 5 }); // \n 由编辑器转为新段落
 
   // ---------- 话题（独立成行） ----------
-  console.log('[topics] 逐个关联话题');
+  console.log('[topics] 逐个关联话题（每话题独立成段，#词一次输入触发联想）');
   await page.click('[contenteditable="true"] > p:last-of-type');
   await page.keyboard.press('End');
-  await page.keyboard.press('Enter'); // 话题另起一段
-  await sleep(300);
   const topicOk = [], topicFallback = [];
   for (const tag of cfg.tags) {
     const name = tag.replace(/^#/, '');
     const before = await page.evaluate(() => document.querySelectorAll('[contenteditable="true"] a[data-topic]').length);
-    await page.keyboard.type('#');
-    await page.waitForSelector('#creator-editor-topic-container .item', { timeout: 5000 }).catch(() => {});
-    await page.keyboard.type(name);
-    await sleep(600);
-    const hit = await page.evaluate((t) => {
+    const findTopicHit = (t) => page.evaluate((tt) => {
       const items = [...document.querySelectorAll('#creator-editor-topic-container .item')];
       const it = items.find((el) => {
         const n = el.querySelector('.name');
-        return n && n.textContent.replace(/^#/, '').trim() === t;
+        return n && n.textContent.replace(/^#/, '').trim() === tt;
       });
       if (!it) return null;
       const r = it.getBoundingClientRect();
       return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-    }, name);
+    }, t);
+    // 每个话题独立成段：Enter 新段 → #词 一次性输入（实测联想触发最稳的模式）
+    await page.keyboard.press('Enter');
+    await sleep(250);
+    await page.keyboard.type(`#${name}`);
+    let hit = null;
+    for (let i = 0; i < 8 && !hit; i++) { await sleep(400); hit = await findTopicHit(name); }
+    if (!hit) {
+      // 重试：Backspace 清掉 #词，慢速逐字重输（联想按前缀逐步刷新）
+      for (let k = 0; k < name.length + 1; k++) await page.keyboard.press('Backspace');
+      await sleep(300);
+      await page.keyboard.type('#', { delay: 120 });
+      for (const ch of name) { await page.keyboard.type(ch, { delay: 120 }); await sleep(150); hit = await findTopicHit(name); if (hit) break; }
+      for (let i = 0; i < 4 && !hit; i++) { await sleep(400); hit = await findTopicHit(name); }
+    }
     if (!hit) {
       await page.keyboard.type(' ');
       topicFallback.push(name);
@@ -226,11 +263,44 @@ try {
   // ---------- 内容设置区 ----------
   const scrollToSetting = async (leafText) => {
     await page.evaluate((t) => {
-      const node = [...document.querySelectorAll('*')]
-        .filter((e) => e.children.length === 0 && e.textContent.trim() === t).pop();
-      node?.scrollIntoView({ block: 'center' });
+      // 精确匹配优先，找不到退 includes 匹配（取文本最短的命中，避开父容器）
+      let nodes = [...document.querySelectorAll('*')]
+        .filter((e) => e.children.length === 0 && e.textContent.trim() === t);
+      if (!nodes.length) {
+        nodes = [...document.querySelectorAll('*')]
+          .filter((e) => e.children.length === 0 && e.textContent.includes(t))
+          .sort((x, y) => x.textContent.length - y.textContent.length);
+      }
+      nodes[0]?.scrollIntoView({ block: 'center' });
     }, leafText);
     await sleep(700);
+  };
+  // 按文本定位控件中心：anchor 精确→includes；innerText 在 anchor 所在行容器内模糊查找（最深叶子优先）
+  const findControlPos = async (anchorText, innerText) => {
+    const pos = await page.evaluate(({ a, inner }) => {
+      const hit = (t, mode) => {
+        let ns = [...document.querySelectorAll('*')]
+          .filter((e) => e.children.length === 0 && (mode === 'exact' ? e.textContent.trim() === t : e.textContent.includes(t)));
+        if (mode !== 'exact') ns = ns.sort((x, y) => x.textContent.length - y.textContent.length);
+        return ns[ns.length - 1] || null;
+      };
+      const anchor = hit(a, 'exact') || hit(a, 'includes');
+      if (!anchor) return null;
+      const center = (el) => { const r = el.getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; };
+      if (inner) {
+        let row = anchor.parentElement;
+        for (let i = 0; i < 4 && row; i++) {
+          const cands = [...row.querySelectorAll('*')].filter((e) => e.children.length === 0 && e.textContent.includes(inner));
+          if (cands.length) { const r = cands[cands.length - 1].getBoundingClientRect(); return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }; }
+          row = row.parentElement;
+        }
+        const r = anchor.parentElement?.getBoundingClientRect();
+        return r ? { x: Math.round(r.x + r.width * 0.7), y: Math.round(r.y + r.height / 2) } : null;
+      }
+      return center(anchor);
+    }, { a: anchorText, inner: innerText });
+    if (!pos) throw new Error(`未找到控件: ${anchorText}${innerText ? '（行内 ' + innerText + '）' : ''}`);
+    return pos;
   };
   const clickOptionByText = async (text) => {
     const pos = await page.evaluate((t) => {
@@ -246,13 +316,9 @@ try {
 
   if (cfg.collection) {
     console.log(`[setting] 加入合集: ${cfg.collection}`);
-    await scrollToSetting('选择合集');
-    await page.evaluate(() => {
-      const t = [...document.querySelectorAll('*')]
-        .filter((e) => e.children.length === 0 && e.textContent.trim() === '选择合集').pop();
-      const r = t.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-    }).then(async (pos) => { if (pos) await page.mouse.click(pos.x, pos.y); else throw new Error('未找到选择合集入口'); });
+    await scrollToSetting('加入合集');
+    const pos = await findControlPos('加入合集', '选择合集');
+    await page.mouse.click(pos.x, pos.y);
     await sleep(900);
     await clickOptionByText(cfg.collection);
     await sleep(800);
@@ -294,13 +360,9 @@ try {
 
   if (cfg.aiDeclaration) {
     console.log('[setting] 内容类型声明: 笔记含AI合成内容');
-    await scrollToSetting('添加内容类型声明');
-    await page.evaluate(() => {
-      const t = [...document.querySelectorAll('*')]
-        .filter((e) => e.children.length === 0 && e.textContent.trim() === '添加内容类型声明').pop();
-      const r = t.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
-    }).then(async (pos) => { if (pos) await page.mouse.click(pos.x, pos.y); else throw new Error('未找到内容类型声明控件'); });
+    await scrollToSetting('内容类型声明');
+    const pos = await findControlPos('内容类型声明');
+    await page.mouse.click(pos.x, pos.y);
     await sleep(900);
     await clickOptionByText('笔记含AI合成内容');
     await sleep(800);
@@ -309,18 +371,42 @@ try {
   // ---------- 定时（resume 模式沿用草稿中的设置，仅核验） ----------
   if (!isResume) console.log(`[schedule] 定时 ${cfg.schedule}`);
   await scrollToSetting('定时发布');
-  await page.evaluate(() => {
-    const rows = [...document.querySelectorAll('div')]
-      .filter((e) => e.children.length && e.textContent.trim().startsWith('定时发布') && e.textContent.length < 30);
-    const row = rows[rows.length - 1];
-    const sw = row?.querySelector('.d-switch, [class*="switch"]');
-    const input = row?.querySelector('input[type="checkbox"]');
-    if (input?.checked) return 'already';
-    (sw || row)?.click();
-    return 'clicked';
-  }).then(async (r) => {
-    if (r !== 'already') await sleep(1100);
+  // 自定义 switch 对 DOM click() 无响应，必须真实鼠标点击开关图形
+  // 结构：叶子文本「定时发布」→ 向上找行容器 → 容器内开关图形（或 checkbox）取中心
+  const swPos = await page.evaluate(() => {
+    const leaf = [...document.querySelectorAll('*')]
+      .filter((e) => e.children.length === 0 && e.textContent.trim() === '定时发布').pop();
+    if (!leaf) return null;
+    let row = leaf.parentElement;
+    for (let i = 0; i < 4 && row; i++) {
+      const input = row.querySelector('input[type="checkbox"]');
+      if (input?.checked) return 'already';
+      const sw = [...row.querySelectorAll('*')]
+        .filter((e) => /switch/i.test(e.className?.toString?.() || ''))
+        .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; })
+        .pop();
+      if (sw) {
+        const r = sw.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) };
+      }
+      row = row.parentElement;
+    }
+    // 兜底：行容器右缘中点
+    let p = leaf.parentElement;
+    for (let i = 0; i < 3 && p; i++) p = p.parentElement;
+    const r = p?.getBoundingClientRect();
+    return r ? { x: Math.round(r.x + r.width - 40), y: Math.round(r.y + r.height / 2) } : null;
   });
+  if (swPos === 'already') {
+    console.log('[schedule] 定时开关已开启');
+  } else {
+    if (!swPos) throw new Error('未找到定时发布开关');
+    await page.mouse.click(swPos.x, swPos.y);
+    await sleep(1400);
+    // 兜底：仍无时间框则对行右侧再点一次
+    const hasBox = await page.evaluate(() => [...document.querySelectorAll('input.d-text')].some((i) => /^2026-/.test(i.value)));
+    if (!hasBox) { await page.mouse.click(swPos.x + 18, swPos.y); await sleep(1400); }
+  }
   // 时间框：值形如 2026-xx 的 d-text（避开同类的标题框），Ctrl+A 全选重输
   const timeBox = await page.evaluate(() => {
     const inp = [...document.querySelectorAll('input.d-text')].find((i) => /^2026-/.test(i.value));
@@ -338,7 +424,18 @@ try {
     await sleep(700);
   }
   await page.keyboard.press('Escape'); // 关日历面板
-  await page.mouse.click(400, 200); // 兜底：点空白关面板
+  await sleep(300);
+  // 日历面板位置不固定：动态取面板 rect，点其外侧关闭（固定坐标可能落回面板内）
+  const panelEdge = await page.evaluate(() => {
+    const p = [...document.querySelectorAll('*')]
+      .find((e) => typeof e.className === 'string' && /date-panel|date-picker|panel-date/i.test(e.className) && e.getBoundingClientRect().height > 80);
+    if (!p) return null;
+    const r = p.getBoundingClientRect();
+    const y = Math.round(r.y + r.height / 2);
+    const rightX = Math.round(r.x + r.width + 60);
+    return rightX < 1500 ? { x: rightX, y } : { x: Math.round(r.x - 60), y };
+  });
+  if (panelEdge) await page.mouse.click(panelEdge.x, panelEdge.y);
   await sleep(500);
   const timeNow = await page.evaluate(() =>
     [...document.querySelectorAll('input.d-text')].find((i) => /^2026-/.test(i.value))?.value);
@@ -349,11 +446,32 @@ try {
   // ---------- 收尾 ----------
   if (mode === 'publish') {
     console.log('[publish] 点击「定时发布」');
-    const btn = await page.waitForFunction(() => {
-      const b = [...document.querySelectorAll('button')].find((x) => x.textContent.trim() === '定时发布' && !x.disabled);
-      return b || null;
+    // 先把各滚动容器推到底部，确保底部操作区按钮进入视口
+    await page.evaluate(() => {
+      window.scrollTo(0, 999999);
+      document.querySelectorAll('div').forEach((d) => { if (d.scrollHeight > d.clientHeight + 200) d.scrollTop = d.scrollHeight; });
+    });
+    await sleep(600);
+    // 主按钮可能非 <button> 标签：按文本叶子定位，真实鼠标点击
+    // 页面有两个「定时发布」叶子：设置区行标签与底部按钮——取 y 最大（最靠底部）的按钮
+    const handle = await page.waitForFunction(() => {
+      const leaves = [...document.querySelectorAll('*')]
+        .filter((x) => x.children.length === 0 && x.textContent.trim() === '定时发布')
+        .filter((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      return leaves.length >= 1;
     }, { timeout: 15000 });
-    await btn.evaluate((b) => b.click());
+    if (!handle) throw new Error('未找到「定时发布」按钮');
+    const pos = await page.evaluate(() => {
+      const leaves = [...document.querySelectorAll('*')]
+        .filter((x) => x.children.length === 0 && x.textContent.trim() === '定时发布')
+        .filter((x) => { const r = x.getBoundingClientRect(); return r.width > 0 && r.height > 0; });
+      const btn = leaves.reduce((a, b) => (b.getBoundingClientRect().y > a.getBoundingClientRect().y ? b : a));
+      const r = btn.getBoundingClientRect();
+      return { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2), y: Math.round(r.y) };
+    });
+    const vpH = await page.evaluate(() => window.innerHeight);
+    if (pos.y > vpH - 10 || pos.y < 100) throw new Error(`「定时发布」按钮不在视口内（y=${pos.y}，视口高 ${vpH}）`);
+    await page.mouse.click(pos.x, pos.y);
     await sleep(3000);
     console.log('✅ 已提交定时发布');
   } else {
