@@ -1,7 +1,7 @@
 ---
 doc_type: reference
 module: contents
-last_updated: 2026-12-07
+last_updated: 2026-12-13
 ---
 
 # 引用资料：颜色色值数据源
@@ -44,3 +44,4 @@ last_updated: 2026-12-07
 | 松霜绿 | songshuanglv | #83A78D | 已核对：2026-11-22，zhongguose colors.json 返回 hex `#83a78d`、RGB 131,167,141、CMYK 61,19,52,3，一致 |
 | 景泰蓝 | jingtailan | #2775B6 | 已核对：2026-11-28，zhongguose colors.json 返回 hex `#2775b6`、RGB 39,117,182、CMYK 95,46,10,1，一致（https://zhongguose.com/colors.json） |
 | 丁香淡紫 | dingxiangdanzi | #E9D7DF | 已核对：2026-12-07，zhongguose colors.json 返回名称「丁香淡紫」hex `#e9d7df`、RGB 233,215,223、CMYK 7,20,8,0，一致（https://zhongguose.com/colors.json） |
+| 赭石 | zheshi | #862617 | 已核对：2026-12-13，zhongguose colors.json 返回名称「赭石」hex `#862617`、RGB 134,38,23、CMYK 27,96,100,27，一致（https://zhongguose.com/colors.json） |
